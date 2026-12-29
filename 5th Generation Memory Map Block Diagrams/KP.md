@@ -23,6 +23,41 @@ Each core runs its own image with its own copy of Fujitsu's REALOS. The main chi
 probably an M-7M (guess, from "M7M" in build paths of the related K-1 II). Most notes call the cores Cortex-A9; pentax-rom finds
 Cortex-A5 more likely.
 
+## The PPU, and how it is controlled (code)
+
+The PPU is a fixed-function block. The main chip only configures it; it cannot be given new code or an arbitrary
+picture to process.
+
+- Its only image input is the physical sensor link (`PPU_SLVS-EC RX`, `PPU_MIPI`, `PPU_LVDSRX`); its only image
+  output (`PPU_LVDSTX`, "Output SubLvds") goes to the main chip. There is no path that feeds a stored frame into the
+  PPU and reads the result back, so it is not a memory-to-memory image engine.
+- Every sub-block (ISP, SDP defect table, PDSP, the SLVS/MIPI/sub-LVDS links, AE wave-detect) is driven the same way:
+  each driver keeps a shadow register image in RAM and flushes the whole image to the chip as one SPI transfer with
+  DMA, behind an 8-byte header. The payloads are register and table images of a few KB at most (PDSP 0x8A2 bytes, the
+  SDP table up to 0xC000 bytes), never an image frame.
+- No code is downloaded to the chip, and the update file holds no PPU firmware. The only free-form access is the
+  factory debug read/write of single PPU registers over the same SPI driver.
+
+The main chip's own image unit (IIP, `0x20080000`) is the block that does memory-to-memory work (scaling, curves,
+matrices); it has no 3D look-up table.
+
+### The PDSP sub-block (code)
+
+PDSP is a spatial stage inside the PPU, driven by `PPUControlPdspRegDriver` and `PDSPTuningService`. Its whole state is
+a 0x8A2-byte register image that is filled from one parameter block in three parts and then flushed in a single SPI
+transfer (a mesh-only fast path exists for small updates):
+
+| Part | Shape |
+|---|---|
+| Filter | 5 header values, a 9-tap and a 32-tap coefficient set |
+| Mesh | enable flags, 4 header values, then a 600-entry grid |
+| Pos (position) | 3 header values, a 16 x 13 table, and a 256-entry coefficient table |
+
+It is re-flushed about twice per live-view half-press, exposes a readable `AFADSET` ("AF A/D set") register, and has a
+`DISABLE_PPU_PDSP` debug switch. A mesh grid with a position table and resampling filters, re-tuned during focusing on
+the sensor side, reads as a position-dependent spatial warp / resampling stage tied to the AF windows. The layout is
+confirmed; the exact purpose is a guess.
+
 ## RAM: 1 GB at 0x40000000-0x7FFFFFFF
 
 The size is from the page table of a real KP. The pool limits are from the firmware's pool table and emulator runs.
